@@ -16,12 +16,15 @@ export interface UseAdminSessionResult {
   isVerifyingAdmin: boolean;
   handleAdminLoginSubmit: (e: React.FormEvent) => Promise<void>;
   handleAdminLock: () => void;
-  handleSwitchToAdminWithCredentials: (sbdInput?: string, codeInput?: string) => Promise<void>;
+  handleSwitchToAdminWithCredentials: (
+    sbdInput?: string,
+    codeInput?: string
+  ) => Promise<{ success: boolean; error?: string }>;
 }
 
 /**
  * Encapsulates Admin authentication state, server-side session verification,
- * login/lock transitions, and shortcut elevation cleanly outside App.tsx.
+ * login/lock transitions, and single-step credential elevation cleanly outside App.tsx.
  */
 export function useAdminSession(
   setActiveView: React.Dispatch<React.SetStateAction<'student' | 'admin'>>
@@ -60,16 +63,26 @@ export function useAdminSession(
     setActiveView('student');
   }, [setActiveView]);
 
-  const handleSwitchToAdminWithCredentials = useCallback(async (sbdInput?: string, codeInput?: string) => {
-    if (sbdInput && codeInput) {
-      const res = await loginAdminWithShortcut(sbdInput, codeInput);
-      if (res.success) {
-        setAdminAuthed(true);
-        setAdminAuthError(null);
+  const handleSwitchToAdminWithCredentials = useCallback(
+    async (sbdInput?: string, codeInput?: string): Promise<{ success: boolean; error?: string }> => {
+      if (sbdInput && codeInput) {
+        const res = await loginAdminWithShortcut(sbdInput, codeInput);
+        if (res.success) {
+          setAdminAuthed(true);
+          setAdminAuthError(null);
+          setActiveView('admin');
+          return { success: true };
+        }
+        const errMsg = res.error || 'Incorrect Admin credentials.';
+        setAdminAuthed(false);
+        setAdminAuthError(errMsg);
+        return { success: false, error: errMsg };
       }
-    }
-    setActiveView('admin');
-  }, [setActiveView]);
+      setActiveView('admin');
+      return { success: isAdminAuthenticated() };
+    },
+    [setActiveView]
+  );
 
   return {
     adminAuthed,

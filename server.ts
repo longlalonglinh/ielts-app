@@ -189,15 +189,14 @@ async function startServer() {
     return crypto.timingSafeEqual(bufA, bufB);
   };
 
-  // Centralized Admin Authentication Helper (no hardcoded fallback when ADMIN_TOKEN is configured or in production)
-  const IS_PROD_ENV = process.env.NODE_ENV === 'production';
+  // Centralized Admin Authentication Helper (ephemeral cryptographic session token unless ADMIN_TOKEN is configured)
   const HAS_EXPLICIT_ADMIN_TOKEN = Boolean(process.env.ADMIN_TOKEN && process.env.ADMIN_TOKEN.trim());
   const ADMIN_SECRET = HAS_EXPLICIT_ADMIN_TOKEN
     ? process.env.ADMIN_TOKEN!.trim()
-    : (IS_PROD_ENV ? crypto.randomBytes(24).toString('hex') : 'admin-secret');
+    : crypto.randomBytes(24).toString('hex');
 
-  if (IS_PROD_ENV && !HAS_EXPLICIT_ADMIN_TOKEN) {
-    console.warn('[Security] ADMIN_TOKEN is not set in production; generated an ephemeral session secret. Configure ADMIN_TOKEN in environment settings.');
+  if (!HAS_EXPLICIT_ADMIN_TOKEN) {
+    console.info('[Auth] ADMIN_TOKEN is not set; using single-step default Admin login (ADMIN / ADMIN123) with an ephemeral session token. Set ADMIN_TOKEN in environment settings to enforce a custom passcode.');
   }
 
   // HMAC signing secret for candidate submission access tokens (IDOR protection)
@@ -327,23 +326,40 @@ async function startServer() {
   app.post('/api/admin/login', (req, res) => {
     const submitted = String(req.body?.password || req.body?.token || '').trim();
     const shortcutSbd = String(req.body?.sbd || '').trim().toUpperCase();
-    const shortcutCode = String(req.body?.code || '').trim().toUpperCase();
-    const allowDevShortcut = !IS_PROD_ENV && !HAS_EXPLICIT_ADMIN_TOKEN;
+    const rawShortcutCode = String(req.body?.code || '').trim();
+    const shortcutCodeUpper = rawShortcutCode.toUpperCase();
+    const isAdminShortcutAccount =
+      shortcutSbd === 'ADMIN' || shortcutSbd === 'ADMIN123' || shortcutSbd === 'TEACHER';
+    const isDefaultShortcutPass =
+      shortcutCodeUpper === 'ADMIN' ||
+      shortcutCodeUpper === 'ADMIN123' ||
+      shortcutCodeUpper === 'TEACHER' ||
+      shortcutCodeUpper === '123456';
 
+    // Single-step Admin login:
+    // - When ADMIN_TOKEN is explicitly configured, require exact ADMIN_TOKEN (via main login or direct gate).
+    // - Otherwise, allow single-step default Admin login (ADMIN / ADMIN123) and issue the server session token.
     const isValidShortcut =
-      allowDevShortcut &&
-      (shortcutSbd === 'ADMIN' || shortcutSbd === 'ADMIN123' || shortcutSbd === 'TEACHER') &&
-      (shortcutCode === 'ADMIN' || shortcutCode === 'ADMIN123' || shortcutCode === 'TEACHER' || shortcutCode === '123456');
+      isAdminShortcutAccount &&
+      (HAS_EXPLICIT_ADMIN_TOKEN
+        ? Boolean(rawShortcutCode) && safeEqualSecret(rawShortcutCode, ADMIN_SECRET)
+        : isDefaultShortcutPass || (Boolean(rawShortcutCode) && safeEqualSecret(rawShortcutCode, ADMIN_SECRET)));
 
     const isValidPassword =
       Boolean(submitted) &&
-      (safeEqualSecret(submitted, ADMIN_SECRET) || (allowDevShortcut && submitted.toUpperCase() === 'ADMIN123'));
+      (safeEqualSecret(submitted, ADMIN_SECRET) ||
+        (!HAS_EXPLICIT_ADMIN_TOKEN &&
+          (submitted.toUpperCase() === 'ADMIN123' ||
+            submitted.toUpperCase() === 'ADMIN' ||
+            submitted.toUpperCase() === 'TEACHER')));
 
     if (!isValidShortcut && !isValidPassword) {
       return res.status(401).json({
         success: false,
         error: 'INVALID_ADMIN_CREDENTIALS',
-        message: 'Incorrect Admin password.'
+        message: HAS_EXPLICIT_ADMIN_TOKEN
+          ? 'Incorrect Admin password / ADMIN_TOKEN.'
+          : 'Incorrect Admin password.'
       });
     }
     return res.json({

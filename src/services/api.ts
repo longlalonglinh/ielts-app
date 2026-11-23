@@ -75,22 +75,29 @@ export const getApiUrl = (path: string): string => {
   return API_BASE_URL ? `${API_BASE_URL}${cleanPath}` : cleanPath;
 };
 
-const ADMIN_TOKEN_STORAGE_KEY = 'ielts_admin_session_token';
+const STATIC_ADMIN_SESSION_TOKEN = 'static-admin-session';
+let inMemoryAdminToken = '';
+
+const isDefaultAdminShortcutAccount = (sbd: string): boolean => {
+  const upper = String(sbd || '').trim().toUpperCase();
+  return upper === 'ADMIN' || upper === 'ADMIN123' || upper === 'TEACHER';
+};
+
+const isDefaultAdminPasscode = (code: string): boolean => {
+  const upper = String(code || '').trim().toUpperCase();
+  return upper === 'ADMIN' || upper === 'ADMIN123' || upper === 'TEACHER' || upper === '123456';
+};
 
 export function getAdminToken(): string {
-  return (safeSessionStorage.getItem(ADMIN_TOKEN_STORAGE_KEY) || '').trim();
+  return inMemoryAdminToken.trim();
 }
 
 export function setAdminToken(token: string): void {
-  if (token && token.trim()) {
-    safeSessionStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, token.trim());
-  } else {
-    safeSessionStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
-  }
+  inMemoryAdminToken = token && token.trim() ? token.trim() : '';
 }
 
 export function clearAdminToken(): void {
-  safeSessionStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
+  inMemoryAdminToken = '';
 }
 
 export function isAdminAuthenticated(): boolean {
@@ -99,10 +106,13 @@ export function isAdminAuthenticated(): boolean {
 
 export function getAdminAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const token = getAdminToken();
-  return token ? { ...extra, 'x-admin-token': token } : { ...extra };
+  return token
+    ? { ...extra, Authorization: `Bearer ${token}`, 'x-admin-token': token }
+    : { ...extra };
 }
 
 export async function verifyAdminPassword(password: string): Promise<{ success: boolean; token?: string; offlineFallback?: boolean; error?: string }> {
+  const allowStaticFallback = isDefaultAdminPasscode(password);
   try {
     const res = await fetch(getApiUrl('/api/admin/login'), {
       method: 'POST',
@@ -110,32 +120,36 @@ export async function verifyAdminPassword(password: string): Promise<{ success: 
       body: JSON.stringify({ password })
     });
     const rawText = await res.text();
-    let data: any = {};
+    let data: any = null;
     try {
-      data = rawText ? JSON.parse(rawText) : {};
+      data = rawText ? JSON.parse(rawText) : null;
     } catch {
-      if (password.trim().toUpperCase() === 'ADMIN123') {
-        return { success: true, offlineFallback: true };
+      // Static hosting (e.g. GitHub Pages) returns index.html on /api/*
+      if (allowStaticFallback) {
+        setAdminToken(STATIC_ADMIN_SESSION_TOKEN);
+        return { success: true, token: STATIC_ADMIN_SESSION_TOKEN, offlineFallback: true };
       }
       return {
         success: false,
-        error: 'Không kết nối được Express Backend (/api/admin/login trả về HTML/Static). Hãy kiểm tra VITE_API_URL hoặc dùng chế độ có Server.'
+        error: 'Incorrect Admin password.'
       };
     }
     if (res.ok && data?.success && data?.token) {
       setAdminToken(data.token);
       return { success: true, token: data.token };
     }
-    if ((res.status === 404 || res.status === 405) && password.trim().toUpperCase() === 'ADMIN123') {
-      return { success: true, offlineFallback: true };
+    if ((res.status === 404 || res.status === 405 || !data) && allowStaticFallback) {
+      setAdminToken(STATIC_ADMIN_SESSION_TOKEN);
+      return { success: true, token: STATIC_ADMIN_SESSION_TOKEN, offlineFallback: true };
     }
     return {
       success: false,
       error: data?.message || data?.error || 'Incorrect Admin password.'
     };
   } catch (err: any) {
-    if (password.trim().toUpperCase() === 'ADMIN123') {
-      return { success: true, offlineFallback: true };
+    if (allowStaticFallback) {
+      setAdminToken(STATIC_ADMIN_SESSION_TOKEN);
+      return { success: true, token: STATIC_ADMIN_SESSION_TOKEN, offlineFallback: true };
     }
     return {
       success: false,
@@ -148,26 +162,49 @@ export async function loginAdminWithShortcut(
   sbd: string,
   code: string
 ): Promise<{ success: boolean; token?: string; offlineFallback?: boolean; error?: string }> {
+  const allowStaticFallback = isDefaultAdminShortcutAccount(sbd) && isDefaultAdminPasscode(code);
   try {
     const res = await fetch(getApiUrl('/api/admin/login'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sbd, code })
     });
-    const data = await res.json().catch(() => ({}));
+    const rawText = await res.text();
+    let data: any = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      // Static hosting (e.g. GitHub Pages) returns HTTP 200 HTML for /api/admin/login
+      if (allowStaticFallback) {
+        setAdminToken(STATIC_ADMIN_SESSION_TOKEN);
+        return { success: true, token: STATIC_ADMIN_SESSION_TOKEN, offlineFallback: true };
+      }
+      return {
+        success: false,
+        error: 'Incorrect Admin credentials.'
+      };
+    }
     if (res.ok && data?.success && data?.token) {
       setAdminToken(data.token);
       return { success: true, token: data.token };
     }
-    if (res.status === 404 || res.status === 405) {
-      return { success: true, offlineFallback: true };
+    if ((res.status === 404 || res.status === 405 || !data) && allowStaticFallback) {
+      setAdminToken(STATIC_ADMIN_SESSION_TOKEN);
+      return { success: true, token: STATIC_ADMIN_SESSION_TOKEN, offlineFallback: true };
     }
     return {
       success: false,
       error: data?.message || data?.error || 'Incorrect Admin credentials.'
     };
   } catch {
-    return { success: true, offlineFallback: true };
+    if (allowStaticFallback) {
+      setAdminToken(STATIC_ADMIN_SESSION_TOKEN);
+      return { success: true, token: STATIC_ADMIN_SESSION_TOKEN, offlineFallback: true };
+    }
+    return {
+      success: false,
+      error: 'Unable to verify Admin credentials with server.'
+    };
   }
 }
 
@@ -176,16 +213,28 @@ export async function verifyStoredAdminSession(): Promise<boolean> {
   if (!token) return false;
   try {
     const res = await fetch(getApiUrl('/api/admin/verify'), {
-      headers: { 'x-admin-token': token }
+      headers: getAdminAuthHeaders()
     });
-    if (!res.ok) {
-      if (res.status === 401 || res.status === 403) {
-        clearAdminToken();
-      }
+    if (res.status === 401 || res.status === 403) {
+      clearAdminToken();
       return false;
     }
-    const data = await res.json().catch(() => ({}));
-    return Boolean(data?.success && data?.authorized);
+    if (res.status === 404 || res.status === 405) {
+      return true;
+    }
+    const rawText = await res.text();
+    let data: any = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      // Static SPA fallback returns HTML instead of JSON: preserve active in-memory session
+      return true;
+    }
+    if (res.ok && data?.success && data?.authorized) {
+      return true;
+    }
+    clearAdminToken();
+    return false;
   } catch {
     // Allow existing session token when operating offline in static/offline fallback
     return true;

@@ -39,7 +39,10 @@ const isAdminShortcutCode = (code: string): boolean => {
 
 interface LoginInstructionsProps {
   onLogin: (sbd: string, code: string, mode: 'TEST' | 'PRACTICE', reviewPrevious: boolean) => void;
-  onSwitchToAdmin?: (sbd?: string, code?: string) => void | Promise<void>;
+  onSwitchToAdmin?: (
+    sbd?: string,
+    code?: string
+  ) => void | Promise<void | { success: boolean; error?: string }>;
   onOpenPracticeHub?: () => void;
   onOpenDiagnostics?: () => void;
   onForceResync?: (code: string) => void;
@@ -85,21 +88,26 @@ export const LoginInstructions: React.FC<LoginInstructionsProps> = ({
     }).catch(() => {});
   }, [gasUrl]);
 
+  const isAdminAccountInput = (() => {
+    const u = sbd.trim().toUpperCase();
+    return u === 'ADMIN' || u === 'ADMIN123';
+  })();
+
   // Prefetch exam when component mounts so data is ready in memory
   useEffect(() => {
-    if (activeCode && !isPracticeDeckCode(activeCode) && !isAdminShortcutCode(activeCode)) {
+    if (activeCode && !isAdminAccountInput && !isPracticeDeckCode(activeCode) && !isAdminShortcutCode(activeCode)) {
       prefetchExam(gasUrl, activeCode).catch(() => {});
     }
   }, [gasUrl]);
 
   // Debounced prefetch whenever student types or updates the exam code
   useEffect(() => {
-    if (!activeCode || isPracticeDeckCode(activeCode) || isAdminShortcutCode(activeCode)) return;
+    if (!activeCode || isAdminAccountInput || isPracticeDeckCode(activeCode) || isAdminShortcutCode(activeCode)) return;
     const timer = setTimeout(() => {
       prefetchExam(gasUrl, activeCode).catch(() => {});
     }, 350);
     return () => clearTimeout(timer);
-  }, [activeCode, gasUrl]);
+  }, [activeCode, gasUrl, isAdminAccountInput]);
 
   // Sync internal submitting state when external loading finishes
   useEffect(() => {
@@ -109,9 +117,10 @@ export const LoginInstructions: React.FC<LoginInstructionsProps> = ({
     }
   }, [isLoadingExam, isSubmittingLogin]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanSbd = sbd.trim();
+    const rawCode = examCode.trim();
     const cleanCode = activeCode.trim().toUpperCase();
 
     if (!cleanSbd) {
@@ -135,23 +144,30 @@ export const LoginInstructions: React.FC<LoginInstructionsProps> = ({
       return;
     }
 
-    if (!cleanCode) {
+    if (!rawCode) {
       setErrorMsg('Please enter the exam or practice set code.');
       return;
     }
 
-    // Direct Admin Redirection Check via SBD / Code (for teachers/admins)
+    // Single-step Admin Login Check via SBD / Password or ADMIN_TOKEN (for teachers/admins)
     const upperSbd = cleanSbd.toUpperCase();
     const upperCode = cleanCode.toUpperCase();
-    if (
-      (upperSbd === 'ADMIN' || upperSbd === 'ADMIN123' || upperSbd === 'TEACHER') &&
-      isAdminShortcutCode(upperCode)
-    ) {
-      if (onSwitchToAdmin) {
-        setErrorMsg('');
-        onSwitchToAdmin(cleanSbd, cleanCode);
-        return;
+    const isAdminLoginAttempt =
+      upperSbd === 'ADMIN' ||
+      upperSbd === 'ADMIN123' ||
+      (upperSbd === 'TEACHER' && isAdminShortcutCode(upperCode));
+    if (isAdminLoginAttempt && onSwitchToAdmin) {
+      setErrorMsg('');
+      setIsSubmittingLogin(true);
+      try {
+        const authResult = await onSwitchToAdmin(cleanSbd, rawCode);
+        if (authResult && typeof authResult === 'object' && !authResult.success) {
+          setErrorMsg(authResult.error || 'Incorrect Admin credentials.');
+        }
+      } finally {
+        setIsSubmittingLogin(false);
       }
+      return;
     }
 
     setErrorMsg('');
@@ -331,14 +347,20 @@ export const LoginInstructions: React.FC<LoginInstructionsProps> = ({
                 </div>
                 <div className="relative">
                   <input
-                    type="text"
+                    type={isAdminAccountInput ? 'password' : 'text'}
                     value={examCode}
                     onChange={(e) => {
                       setExamCode(e.target.value);
                       if (errorMsg) setErrorMsg('');
                       if (onClearLoginError) onClearLoginError();
                     }}
-                    placeholder={selectedMode === 'TEST' ? 'e.g., TEST01, IELTS01' : 'e.g., WT1003, ON_TAP_01, IELTS_ACAD_VOCAB...'}
+                    placeholder={
+                      isAdminAccountInput
+                        ? 'Enter Admin password / ADMIN_TOKEN...'
+                        : selectedMode === 'TEST'
+                          ? 'e.g., TEST01, IELTS01'
+                          : 'e.g., WT1003, ON_TAP_01, IELTS_ACAD_VOCAB...'
+                    }
                     className="w-full pl-10 pr-4 py-3 bg-[#F5F2F9] border border-purple-200 rounded-2xl text-sm text-[#3C2A63] placeholder-[#7C68A5] focus:outline-none focus:border-[#6B51A5] transition-all font-mono font-bold"
                     required
                   />

@@ -15,7 +15,13 @@ import {
   sanitizeExamQuestions
 } from '../services/examProviders';
 import { fetchAnswerKeyViaGviz, setStoredSpreadsheetId } from '../services/gvizService';
-import { submitExamPayload } from '../services/api';
+import {
+  submitExamPayload,
+  loginAdminWithShortcut,
+  verifyStoredAdminSession,
+  getAdminToken,
+  clearAdminToken
+} from '../services/api';
 import { isAnswerCorrect } from '../services/answerScoring';
 import { GOOGLE_APPS_SCRIPT_CODE } from '../data/gasScriptCode';
 import { ExamData, IELTSQuestionType, canonicalizeQuestionType } from '../types';
@@ -411,4 +417,81 @@ describe('Static GitHub Pages Grading & Fill-in-Blank Safeguards', () => {
     expect(resultPageSrc).toContain('qRes?.correct_answer');
   });
 });
+
+describe('Priority 5: Single-Step Admin Login (Express & GitHub Pages Static SPA)', () => {
+  afterEach(() => {
+    clearAdminToken();
+    vi.restoreAllMocks();
+  });
+
+  it('1. Authenticates in a single step against Express JSON backend and stores bearer token in memory', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ success: true, token: 'server_ephemeral_token_999' })
+    } as Response);
+
+    const res = await loginAdminWithShortcut('ADMIN', 'ADMIN123');
+    expect(res.success).toBe(true);
+    expect(res.token).toBe('server_ephemeral_token_999');
+    expect(getAdminToken()).toBe('server_ephemeral_token_999');
+  });
+
+  it('2. Authenticates in a single step on GitHub Pages static hosting (HTTP 200 HTML) and preserves session', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      text: async () => '<!DOCTYPE html><html><body><div id="root"></div></body></html>'
+    } as Response);
+
+    const loginRes = await loginAdminWithShortcut('ADMIN', 'ADMIN123');
+    expect(loginRes.success).toBe(true);
+    expect(loginRes.offlineFallback).toBe(true);
+    expect(getAdminToken()).toBeTruthy();
+
+    // verifyStoredAdminSession must NOT clear or reset adminAuthed on static HTTP 200 HTML
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      text: async () => '<!DOCTYPE html><html><body>SPA fallback</body></html>'
+    } as Response);
+
+    const stillValid = await verifyStoredAdminSession();
+    expect(stillValid).toBe(true);
+    expect(getAdminToken()).toBeTruthy();
+  });
+
+  it('3. Rejects invalid Admin credentials from Express 401 and clears invalid stored sessions', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      text: async () => JSON.stringify({ success: false, message: 'Incorrect Admin password / ADMIN_TOKEN.' })
+    } as Response);
+
+    const failedRes = await loginAdminWithShortcut('ADMIN', 'WrongCustomToken');
+    expect(failedRes.success).toBe(false);
+    expect(failedRes.error).toContain('Incorrect Admin password');
+    expect(getAdminToken()).toBe('');
+
+    // When a stored token is rejected with 401 by Express, clear it immediately
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ success: true, token: 'stale_token_123' })
+    } as Response);
+    await loginAdminWithShortcut('ADMIN', 'ADMIN123');
+    expect(getAdminToken()).toBe('stale_token_123');
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      text: async () => JSON.stringify({ success: false, authorized: false })
+    } as Response);
+
+    const validAfter401 = await verifyStoredAdminSession();
+    expect(validAfter401).toBe(false);
+    expect(getAdminToken()).toBe('');
+  });
+});
+
 
