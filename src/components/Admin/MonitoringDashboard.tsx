@@ -408,9 +408,10 @@ export const MonitoringDashboard: React.FC<MonitoringDashboardProps> = ({
   const handleSyncToSheets = async () => {
     setIsSyncingSheets(true);
     try {
-      const res = await syncDatabaseToSheets();
+      const res = await syncDatabaseToSheets(effectiveApiUrl);
       if (res.success) {
         showToast('success', res.message || 'Google Sheets synchronization completed!');
+        await loadData();
       } else {
         showToast('error', res.error || 'Google Sheets synchronization failed.');
       }

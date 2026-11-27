@@ -115,14 +115,14 @@ export const PreviewModule: React.FC<PreviewModuleProps> = ({
     const localId = getStoredSpreadsheetId();
     if (localId) {
       setSpreadsheetIdInput(localId);
-    } else {
-      fetchServerConfig().then((cfg) => {
-        if (cfg?.spreadsheet_id) {
-          setSpreadsheetIdInput(cfg.spreadsheet_id);
-          setStoredSpreadsheetId(cfg.spreadsheet_id);
-        }
-      }).catch(() => {});
     }
+    fetchServerConfig().then((cfg) => {
+      const remoteSheetId = (cfg?.spreadsheet_id || cfg?.effective_spreadsheet_id || '').trim();
+      if (remoteSheetId) {
+        setSpreadsheetIdInput(remoteSheetId);
+        setStoredSpreadsheetId(remoteSheetId);
+      }
+    }).catch(() => {});
   }, []);
 
   const extractedSheetId = extractSpreadsheetId(spreadsheetIdInput);

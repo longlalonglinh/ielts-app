@@ -48,7 +48,28 @@ export {
   testGvizConnection
 };
 
-export const DEFAULT_API_URL = "https://script.google.com/macros/s/AKfycbySNk5foVr4UMC5ZVP1YTlxjxT9qFgdI85cH5nyQ63ffqXdYVZ7SJKbmD0B3xNO3DEe/exec";
+export const DEFAULT_API_URL = "https://script.google.com/macros/s/AKfycbwyXhb_v2UpuLP187GxKqMlRnjo-M-GHPEnySyeoPGjTJnfeMytQbh3pDTrAO6J20fZ/exec";
+
+const LEGACY_BROKEN_GAS_URLS = new Set<string>([
+  'https://script.google.com/macros/s/AKfycbySNk5foVr4UMC5ZVP1YTlxjxT9qFgdI85cH5nyQ63ffqXdYVZ7SJKbmD0B3xNO3DEe/exec'
+]);
+
+/**
+ * Resolves the active Google Apps Script Web App URL, automatically migrating
+ * empty, mock, or deprecated legacy endpoints to the live V3.0 deployment.
+ */
+export function resolveEffectiveGasUrl(candidateUrl?: string | null): string {
+  const trimmed = String(candidateUrl || '').trim();
+  if (
+    !trimmed ||
+    trimmed.includes('mock_ielts_exam_system_gas_url') ||
+    trimmed.includes('AKfycbx_mock') ||
+    LEGACY_BROKEN_GAS_URLS.has(trimmed)
+  ) {
+    return DEFAULT_API_URL;
+  }
+  return trimmed;
+}
 
 /**
  * Dual Deployment Architecture Support:
@@ -131,7 +152,7 @@ export async function verifyAdminPassword(password: string): Promise<{ success: 
       }
       return {
         success: false,
-        error: 'Incorrect Admin password.'
+        error: 'Đang chạy chế độ Static (GitHub Pages — không có server). Hãy dùng mật khẩu ADMIN123.'
       };
     }
     if (res.ok && data?.success && data?.token) {
@@ -158,6 +179,26 @@ export async function verifyAdminPassword(password: string): Promise<{ success: 
   }
 }
 
+export async function fetchAdminAuthMode(): Promise<{
+  mode: 'server' | 'static';
+  customTokenRequired: boolean;
+}> {
+  try {
+    const res = await fetch(getApiUrl('/api/admin/auth-mode'));
+    const rawText = await res.text();
+    const data = rawText ? JSON.parse(rawText) : null;
+    if (res.ok && data?.success && data?.mode === 'server') {
+      return {
+        mode: 'server',
+        customTokenRequired: Boolean(data.custom_token_required)
+      };
+    }
+  } catch {
+    // Non-JSON HTML or network failure indicates static hosting (GitHub Pages)
+  }
+  return { mode: 'static', customTokenRequired: false };
+}
+
 export async function loginAdminWithShortcut(
   sbd: string,
   code: string
@@ -181,7 +222,7 @@ export async function loginAdminWithShortcut(
       }
       return {
         success: false,
-        error: 'Incorrect Admin credentials.'
+        error: 'Đang chạy chế độ Static (GitHub Pages — không có server). Hãy nhập tài khoản ADMIN và mật khẩu ADMIN123.'
       };
     }
     if (res.ok && data?.success && data?.token) {
@@ -467,12 +508,13 @@ export async function fetchSubmissions(
     console.warn('Server submissions fetch error:', err);
   }
 
-  if (!apiUrl || apiUrl.includes('mock_ielts_exam_system_gas_url') || apiUrl.includes('AKfycbx_mock')) {
+  const effectiveGasUrl = resolveEffectiveGasUrl(apiUrl);
+  if (!effectiveGasUrl || effectiveGasUrl.includes('mock_ielts_exam_system_gas_url') || effectiveGasUrl.includes('AKfycbx_mock')) {
     return { success: true, data: combinedSubmissions, source: 'server' };
   }
 
   try {
-    const response = await fetchWithRetry(`${apiUrl}?action=getSubmissions`, {
+    const response = await fetchWithRetry(`${effectiveGasUrl}?action=getSubmissions`, {
       method: 'GET',
       headers: { 'Accept': 'application/json' }
     }, 2, 800);
@@ -526,12 +568,13 @@ export async function fetchCheatLogs(
     }
   } catch (err) {}
 
-  if (!apiUrl || apiUrl.includes('mock_ielts_exam_system_gas_url') || apiUrl.includes('AKfycbx_mock')) {
+  const effectiveGasUrl = resolveEffectiveGasUrl(apiUrl);
+  if (!effectiveGasUrl || effectiveGasUrl.includes('mock_ielts_exam_system_gas_url') || effectiveGasUrl.includes('AKfycbx_mock')) {
     return { success: true, data: combinedLogs, source: 'server' };
   }
 
   try {
-    const response = await fetchWithRetry(`${apiUrl}?action=getCheatLogs`, {
+    const response = await fetchWithRetry(`${effectiveGasUrl}?action=getCheatLogs`, {
       method: 'GET',
       headers: { 'Accept': 'application/json' }
     }, 2, 800);
@@ -1935,7 +1978,8 @@ let memoryCachedSpreadsheetId: string = '';
  * 4. Fallback to VITE_GOOGLE_SPREADSHEET_ID
  */
 export async function getDynamicSpreadsheetId(): Promise<string> {
-  const localId = getStoredSpreadsheetId();
+  const localRaw = safeLocalStorage.getItem('ielts_spreadsheet_id') || '';
+  const localId = extractSpreadsheetId(localRaw);
   if (localId) {
     memoryCachedSpreadsheetId = localId;
     return localId;
@@ -1947,8 +1991,9 @@ export async function getDynamicSpreadsheetId(): Promise<string> {
 
   try {
     const serverCfg = await fetchServerConfig();
-    if (serverCfg?.spreadsheet_id) {
-      const extracted = extractSpreadsheetId(serverCfg.spreadsheet_id);
+    const remoteSheet = serverCfg?.spreadsheet_id || serverCfg?.effective_spreadsheet_id;
+    if (remoteSheet) {
+      const extracted = extractSpreadsheetId(remoteSheet);
       if (extracted) {
         memoryCachedSpreadsheetId = extracted;
         setStoredSpreadsheetId(extracted);
@@ -1956,6 +2001,12 @@ export async function getDynamicSpreadsheetId(): Promise<string> {
       }
     }
   } catch (e) {}
+
+  const defaultOrEnvId = getStoredSpreadsheetId();
+  if (defaultOrEnvId) {
+    memoryCachedSpreadsheetId = defaultOrEnvId;
+    return defaultOrEnvId;
+  }
 
   return '';
 }
@@ -1972,6 +2023,7 @@ export async function fetchExam(
   options?: { asAdmin?: boolean }
 ): Promise<{ success: boolean; exam?: ExamData; error?: string; source?: 'gas' | 'idb' | 'local' | 'default' | 'memory' | 'gviz' | 'server' }> {
   const cleanCode = (examCode || 'TEST01').trim().toUpperCase();
+  const effectiveApiUrl = resolveEffectiveGasUrl(apiUrl);
   const useAdminAuth = Boolean(options?.asAdmin && isAdminAuthenticated());
 
   if (forceFresh) {
@@ -1981,7 +2033,7 @@ export async function fetchExam(
   // Tier 1: In-Memory Cache (Instant ~0ms)
   if (!forceFresh && !useAdminAuth && examMemoryCache.has(cleanCode)) {
     const cached = examMemoryCache.get(cleanCode)!;
-    triggerBackgroundRevalidation(apiUrl, cleanCode);
+    triggerBackgroundRevalidation(effectiveApiUrl, cleanCode);
     return { success: true, exam: cached, source: 'memory' };
   }
 
@@ -2002,18 +2054,26 @@ export async function fetchExam(
       };
     }
     if (serverRes.ok) {
-      serverRespondedAuthoritatively = true;
-      const serverJson = await serverRes.json();
-      if (serverJson && serverJson.success && serverJson.exam) {
-        const standardized = standardizeExamData(serverJson.exam, cleanCode);
-        examMemoryCache.set(cleanCode, standardized);
-        saveExamToIndexedDB(standardized).catch(() => {});
-        safeSaveCurrentExamToLocalStorage(standardized);
-        return { success: true, exam: standardized, source: 'server' as any };
+      const rawText = await serverRes.text();
+      let serverJson: any = null;
+      try {
+        serverJson = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        serverJson = null;
+      }
+      if (serverJson && typeof serverJson === 'object') {
+        serverRespondedAuthoritatively = true;
+        if (serverJson.success && serverJson.exam) {
+          const standardized = standardizeExamData(serverJson.exam, cleanCode);
+          examMemoryCache.set(cleanCode, standardized);
+          saveExamToIndexedDB(standardized).catch(() => {});
+          safeSaveCurrentExamToLocalStorage(standardized);
+          return { success: true, exam: standardized, source: 'server' as any };
+        }
       }
     }
   } catch (e) {
-    // If server is momentarily unreachable (e.g., offline mode), proceed to local client storage tiers
+    // If server is momentarily unreachable (e.g., offline mode or static hosting), proceed to client & Sheets tiers
   }
 
   // Tier 3: In-flight prefetch check with cold-start friendly grace period (3.5s)
@@ -2066,10 +2126,7 @@ export async function fetchExam(
 
   // Tier 6: Fast Google Visualization API (GViz / tq) Query (~50ms - 200ms)
   // Essential for 100% static hosting on GitHub Pages when Node.js server backend is not present!
-  let activeSpreadsheetId = getStoredSpreadsheetId();
-  if (!activeSpreadsheetId) {
-    activeSpreadsheetId = await getDynamicSpreadsheetId();
-  }
+  const activeSpreadsheetId = await getDynamicSpreadsheetId();
 
   if (activeSpreadsheetId) {
     try {
@@ -2089,17 +2146,17 @@ export async function fetchExam(
     }
   }
 
-  // Tier 7: Direct targeted GAS Fetch (12s cold-start tolerant timeout, follows redirects)
-  if (apiUrl && !apiUrl.includes('mock_ielts_exam_system_gas_url') && !apiUrl.includes('AKfycbx_mock')) {
+  // Tier 7: Direct targeted GAS Fetch (15s cold-start tolerant timeout, follows redirects)
+  if (effectiveApiUrl && !effectiveApiUrl.includes('mock_ielts_exam_system_gas_url') && !effectiveApiUrl.includes('AKfycbx_mock')) {
     try {
       const endpoints = [
-        `${apiUrl}?action=get_exam&exam_code=${encodeURIComponent(cleanCode)}&_t=${Date.now()}`,
-        `${apiUrl}?action=getExam&exam_code=${encodeURIComponent(cleanCode)}&_t=${Date.now()}`
+        `${effectiveApiUrl}?action=get_exam&exam_code=${encodeURIComponent(cleanCode)}&_t=${Date.now()}`,
+        `${effectiveApiUrl}?action=getExam&exam_code=${encodeURIComponent(cleanCode)}&_t=${Date.now()}`
       ];
 
       for (const fetchUrl of endpoints) {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 12000);
+        const timeoutId = setTimeout(() => controller.abort(), 15000);
         try {
           const res = await fetch(fetchUrl, {
             method: 'GET',
@@ -2110,7 +2167,14 @@ export async function fetchExam(
           clearTimeout(timeoutId);
 
           if (res.ok) {
-            const raw = await res.json();
+            const rawText = await res.text();
+            let raw: any = null;
+            try {
+              raw = rawText ? JSON.parse(rawText) : null;
+            } catch {
+              raw = null;
+            }
+            if (!raw) continue;
             const existingCached = examMemoryCache.get(cleanCode);
             const standardized = buildExamFromGasRawResponse(raw, cleanCode, existingCached);
             if (standardized) {
@@ -2507,6 +2571,8 @@ export async function fetchPublishedCatalog(options?: { asAdmin?: boolean }): Pr
 export async function fetchServerConfig(): Promise<{
   gas_url?: string;
   spreadsheet_id?: string;
+  effective_spreadsheet_id?: string;
+  is_service_account_configured?: boolean;
   last_synced_at?: string;
   auto_submit_on_violation?: boolean;
   max_violations_limit?: number;
@@ -2514,8 +2580,9 @@ export async function fetchServerConfig(): Promise<{
   try {
     const res = await fetch(getApiUrl('/api/config'));
     if (res.ok) {
-      const data = await res.json();
-      return data.config || null;
+      const rawText = await res.text();
+      const data = rawText ? JSON.parse(rawText) : null;
+      return data?.config || null;
     }
   } catch (err) {
     console.warn('Could not fetch server config:', err);
@@ -2570,7 +2637,10 @@ export async function saveServerConfig(
       headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload)
     });
-    return res.ok;
+    if (!res.ok) return false;
+    const rawText = await res.text();
+    const data = rawText ? JSON.parse(rawText) : null;
+    return Boolean(data?.success);
   } catch (err) {
     console.warn('Could not save server config:', err);
     return false;
@@ -2579,31 +2649,109 @@ export async function saveServerConfig(
 
 /**
  * Trigger Google Sheets Cache synchronization on Server Node.js (/api/sync-sheet)
- * Reads private Google Sheet via Service Account and populates Server RAM cache (< 20ms).
+ * with seamless direct GViz/GAS fallback when running on Static Hosting (GitHub Pages).
  */
 export async function triggerServerSheetSync(
   examCode?: string,
-  spreadsheetId?: string
+  spreadsheetId?: string,
+  gasUrl?: string
 ): Promise<{ success: boolean; message: string; synced_count?: number; latencyMs?: number }> {
   const startTime = Date.now();
+  const effectiveGasUrl = resolveEffectiveGasUrl(gasUrl);
+  const cleanCode = (examCode || '').trim().toUpperCase();
+
   try {
     const res = await fetch(getApiUrl('/api/sync-sheet'), {
       method: 'POST',
       headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ exam_code: examCode, spreadsheet_id: spreadsheetId })
+      body: JSON.stringify({ exam_code: cleanCode || undefined, spreadsheet_id: spreadsheetId, gas_url: effectiveGasUrl })
     });
+    const rawText = await res.text();
+    let data: any = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      data = null;
+    }
+    if (data && typeof data === 'object' && ('success' in data || 'error' in data)) {
+      if (data.success) {
+        return {
+          success: true,
+          message: data.message || 'Server in-memory cache synchronized successfully.',
+          synced_count: data.synced_count,
+          latencyMs: Date.now() - startTime
+        };
+      }
+      if (res.status !== 404 && res.status !== 405 && res.status !== 401) {
+        return {
+          success: false,
+          message: data.error || data.message || 'Sheet synchronization failed.',
+          latencyMs: Date.now() - startTime
+        };
+      }
+    }
+  } catch {
+    // Fall through to direct browser Google Sheets sync (Static Mode / offline server)
+  }
+
+  // Direct Browser-to-Google-Sheets Fallback (works seamlessly on GitHub Pages & any fresh device)
+  try {
+    const sheetId = extractSpreadsheetId(spreadsheetId) || (await getDynamicSpreadsheetId());
+    if (cleanCode) {
+      await clearExamCache(cleanCode);
+      const res = await fetchExam(effectiveGasUrl, cleanCode, true);
+      const latencyMs = Date.now() - startTime;
+      if (res.success && res.exam) {
+        return {
+          success: true,
+          synced_count: 1,
+          latencyMs,
+          message: `Synced exam [${cleanCode}] directly from Google Sheets (${res.source || 'sheets'}) in ${latencyMs}ms.`
+        };
+      }
+      return {
+        success: false,
+        latencyMs,
+        message: res.error || `Exam [${cleanCode}] was not found in Google Sheets.`
+      };
+    }
+
+    // Sync exam catalog from GAS V3.0 (?action=get_exams) or test GViz connection
+    const listRes = await fetch(`${effectiveGasUrl}?action=get_exams&_t=${Date.now()}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      redirect: 'follow'
+    });
+    const listText = await listRes.text();
+    const listJson = listText ? JSON.parse(listText) : null;
+    const exams = Array.isArray(listJson?.exams) ? listJson.exams : [];
     const latencyMs = Date.now() - startTime;
-    const data = await res.json();
+    if (listRes.ok && (listJson?.success || listJson?.status === 'success')) {
+      return {
+        success: true,
+        synced_count: exams.length,
+        latencyMs,
+        message: `Connected directly to Google Sheets (GAS V3.0): ${exams.length} exam(s) ready across all devices.`
+      };
+    }
+    if (sheetId) {
+      const gvizConn = await testGvizConnection(sheetId);
+      return {
+        success: gvizConn.success,
+        synced_count: gvizConn.examsFound,
+        latencyMs: Date.now() - startTime,
+        message: gvizConn.message
+      };
+    }
     return {
-      success: data.success,
-      message: data.message || (data.success ? 'Server in-memory cache synchronized successfully.' : data.error),
-      synced_count: data.synced_count,
-      latencyMs
+      success: false,
+      latencyMs,
+      message: 'Could not reach Google Sheets via GAS or GViz.'
     };
   } catch (err: any) {
     return {
       success: false,
-      message: 'Failed to contact server sync endpoint: ' + err.message,
+      message: 'Failed to synchronize with Google Sheets: ' + (err?.message || 'Network error'),
       latencyMs: Date.now() - startTime
     };
   }
@@ -2959,16 +3107,79 @@ export async function importSubmissionsJSON(
 /**
  * Flush and immediately push all queued submissions to Google Sheets API v4
  */
-export async function syncDatabaseToSheets(): Promise<{ success: boolean; flushed?: number; message?: string; error?: string }> {
+export async function syncDatabaseToSheets(
+  gasUrl?: string
+): Promise<{ success: boolean; flushed?: number; pulled?: number; message?: string; error?: string }> {
+  const effectiveGasUrl = resolveEffectiveGasUrl(gasUrl);
+  let serverFlushed = 0;
+  let serverSynced = false;
+
+  // 1. Try flushing server queue if Express backend is reachable & authenticated
   try {
     const res = await fetch(getApiUrl('/api/admin/submissions/sync-to-sheets'), {
       method: 'POST',
       headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' })
     });
-    const data = await res.json();
-    return data;
+    const rawText = await res.text();
+    let data: any = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      data = null;
+    }
+    if (res.ok && data?.success) {
+      serverSynced = true;
+      serverFlushed = Number(data.flushed || data.count || 0);
+    }
+  } catch {
+    // Static hosting / offline server: proceed with direct GAS push + pull
+  }
+
+  // 2. Push any pending offline IndexedDB submissions directly to Google Apps Script
+  let pendingSynced = 0;
+  try {
+    const pendingRes = await syncPendingSubmissions(effectiveGasUrl);
+    pendingSynced = pendingRes.synced || 0;
+  } catch {
+    // Non-blocking
+  }
+
+  // 3. Pull latest submissions & cheat logs from Google Sheets (GAS) so cross-device Admin views stay fresh
+  try {
+    const [subRes] = await Promise.all([
+      fetchSubmissions(effectiveGasUrl),
+      fetchCheatLogs(effectiveGasUrl)
+    ]);
+    const pulledCount = Array.isArray(subRes.data) ? subRes.data.length : 0;
+    const totalFlushed = serverFlushed + pendingSynced;
+
+    if (subRes.source === 'gas' || serverSynced || totalFlushed > 0) {
+      return {
+        success: true,
+        flushed: totalFlushed,
+        pulled: pulledCount,
+        message:
+          totalFlushed > 0
+            ? `Synced ${totalFlushed} pending submission(s) to Google Sheets and refreshed ${pulledCount} record(s).`
+            : `Synchronized directly with Google Sheets (${pulledCount} submission record(s) up to date).`
+      };
+    }
+
+    return {
+      success: true,
+      flushed: 0,
+      pulled: pulledCount,
+      message: `Local & cached records checked (${pulledCount} submission(s)). Verify Google Apps Script URL is deployed as "Anyone".`
+    };
   } catch (err: any) {
-    return { success: false, error: err.message };
+    if (serverSynced) {
+      return {
+        success: true,
+        flushed: serverFlushed,
+        message: `Server synchronized ${serverFlushed} submission(s) to Google Sheets.`
+      };
+    }
+    return { success: false, error: err?.message || 'Google Sheets synchronization failed.' };
   }
 }
 

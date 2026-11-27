@@ -368,6 +368,14 @@ async function startServer() {
     });
   });
 
+  app.get('/api/admin/auth-mode', (req, res) => {
+    return res.json({
+      success: true,
+      mode: 'server',
+      custom_token_required: HAS_EXPLICIT_ADMIN_TOKEN
+    });
+  });
+
   app.get('/api/admin/verify', (req, res) => {
     if (!isAuthorizedAdmin(req)) {
       return res.status(401).json({ success: false, authorized: false });
@@ -377,7 +385,7 @@ async function startServer() {
 
   // Protect all other /api/admin/* endpoints
   app.use('/api/admin', (req, res, next) => {
-    if (req.path === '/login' || req.path === '/verify') {
+    if (req.path === '/login' || req.path === '/verify' || req.path === '/auth-mode') {
       return next();
     }
     return requireAdminMiddleware(req, res, next);

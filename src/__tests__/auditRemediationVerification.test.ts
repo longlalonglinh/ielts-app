@@ -14,13 +14,17 @@ import {
   normalizeExamPayload,
   sanitizeExamQuestions
 } from '../services/examProviders';
-import { fetchAnswerKeyViaGviz, setStoredSpreadsheetId } from '../services/gvizService';
+import { fetchAnswerKeyViaGviz, setStoredSpreadsheetId, getStoredSpreadsheetId, DEFAULT_SPREADSHEET_ID } from '../services/gvizService';
 import {
+  DEFAULT_API_URL,
+  resolveEffectiveGasUrl,
   submitExamPayload,
   loginAdminWithShortcut,
   verifyStoredAdminSession,
   getAdminToken,
-  clearAdminToken
+  clearAdminToken,
+  triggerServerSheetSync,
+  syncDatabaseToSheets
 } from '../services/api';
 import { isAnswerCorrect } from '../services/answerScoring';
 import { GOOGLE_APPS_SCRIPT_CODE } from '../data/gasScriptCode';
@@ -236,8 +240,8 @@ describe('Static GitHub Pages Grading & Fill-in-Blank Safeguards', () => {
 
   it('1. Keeps Col G omitted during fetchExamViaGviz while supporting post-submit fetchAnswerKeyViaGviz', async () => {
     const gvizSrc = readProjectFile('src/services/gvizService.ts');
-    expect(gvizSrc).toContain("SELECT A, B, C, D, E, F, H WHERE UPPER(A) = '${cleanCode}'");
-    expect(gvizSrc).toContain("SELECT A, B, G, H WHERE UPPER(A) = '${cleanCode}'");
+    expect(gvizSrc).toContain("SELECT A, B, C, D, E, F, H WHERE UPPER(A) = '${safeSqlCode}'");
+    expect(gvizSrc).toContain("SELECT A, B, G, H WHERE UPPER(A) = '${safeSqlCode}'");
 
     const mockKeyTable = {
       status: 'ok',
@@ -493,5 +497,71 @@ describe('Priority 5: Single-Step Admin Login (Express & GitHub Pages Static SPA
     expect(getAdminToken()).toBe('');
   });
 });
+
+describe('Priority 6: Cross-Device Zero-Config Sync & Static SPA Sheet Fallback', () => {
+  afterEach(() => {
+    setStoredSpreadsheetId('');
+    vi.restoreAllMocks();
+  });
+
+  it('1. Auto-migrates legacy broken GAS URL and resolves default Spreadsheet ID on fresh devices', () => {
+    expect(
+      resolveEffectiveGasUrl('https://script.google.com/macros/s/AKfycbySNk5foVr4UMC5ZVP1YTlxjxT9qFgdI85cH5nyQ63ffqXdYVZ7SJKbmD0B3xNO3DEe/exec')
+    ).toBe(DEFAULT_API_URL);
+    expect(resolveEffectiveGasUrl('')).toBe(DEFAULT_API_URL);
+    expect(resolveEffectiveGasUrl('https://script.google.com/macros/s/AKfycbCustomValidDeploy123/exec')).toBe(
+      'https://script.google.com/macros/s/AKfycbCustomValidDeploy123/exec'
+    );
+
+    // On a fresh device without localStorage spreadsheet_id, falls back to DEFAULT_SPREADSHEET_ID
+    setStoredSpreadsheetId('');
+    expect(getStoredSpreadsheetId()).toBe(DEFAULT_SPREADSHEET_ID);
+  });
+
+  it('2. triggerServerSheetSync and syncDatabaseToSheets gracefully fall back to direct Google Sheets on GitHub Pages HTML responses', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/api/sync-sheet') || u.includes('/api/admin/submissions/sync-to-sheets') || u.includes('/api/submissions') || u.includes('/api/cheat-logs')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => '<!DOCTYPE html><html><body>GitHub Pages SPA</body></html>',
+          json: async () => { throw new SyntaxError('Unexpected token <'); }
+        } as unknown as Response;
+      }
+      if (u.includes('action=get_exams')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ success: true, status: 'success', exams: [{ exam_code: 'TEST_IELTS_01' }, { exam_code: 'READING_SILK_01' }] })
+        } as Response;
+      }
+      if (u.includes('action=getSubmissions')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'success', data: [{ submission_id: 'SUB_SHEET_1', sbd: 'HV01', exam_code: 'READING_SILK_01' }] })
+        } as Response;
+      }
+      if (u.includes('action=getCheatLogs')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'success', data: [] })
+        } as Response;
+      }
+      return { ok: false, status: 404, text: async () => '' } as Response;
+    });
+
+    const syncExamsRes = await triggerServerSheetSync('', '', DEFAULT_API_URL);
+    expect(syncExamsRes.success).toBe(true);
+    expect(syncExamsRes.synced_count).toBe(2);
+
+    const syncDbRes = await syncDatabaseToSheets(DEFAULT_API_URL);
+    expect(syncDbRes.success).toBe(true);
+    expect(syncDbRes.pulled).toBeGreaterThanOrEqual(1);
+  });
+});
+
 
 

@@ -35,6 +35,9 @@ export function extractSpreadsheetId(input?: string | null): string | null {
   return null;
 }
 
+// Default public Google Spreadsheet ID for zero-config GViz reads on fresh devices & GitHub Pages
+export const DEFAULT_SPREADSHEET_ID = '1hEDdvbAelI9Mxwj4wEzjYU2lLPRCz6uF-fwIQzmT4BQ';
+
 /**
  * Retrieve currently configured Google Spreadsheet ID
  */
@@ -54,7 +57,7 @@ export function getStoredSpreadsheetId(): string {
     // Ignore environment lookup in environments without import.meta.env
   }
 
-  return '';
+  return DEFAULT_SPREADSHEET_ID;
 }
 
 /**
@@ -195,19 +198,20 @@ export async function fetchExamViaGviz(
   const startTime = Date.now();
 
   try {
+    const safeSqlCode = cleanCode.replace(/'/g, "''");
     // Parallel fetch: EXAMS and QUESTIONS tabs simultaneously for minimum round-trip time
     const [examTable, questionsTable] = await Promise.all([
       querySheetGviz(
         cleanId,
         'EXAMS',
-        `SELECT A, B, C, D, E, F, G, H, I, J, K WHERE UPPER(A) = '${cleanCode}' LIMIT 1`
+        `SELECT A, B, C, D, E, F, G, H, I, J, K WHERE UPPER(A) = '${safeSqlCode}' LIMIT 1`
       ),
       querySheetGviz(
         cleanId,
         'QUESTIONS',
         // Column A: EXAM_CODE, B: QUESTION_ID, C: SECTION, D: QUESTION_TEXT, 
         // E: QUESTION_TYPE, F: OPTIONS, H: MAX_SCORE (SKIPS G: CORRECT_ANSWER for test integrity)
-        `SELECT A, B, C, D, E, F, H WHERE UPPER(A) = '${cleanCode}'`
+        `SELECT A, B, C, D, E, F, H WHERE UPPER(A) = '${safeSqlCode}'`
       )
     ]);
 
@@ -444,10 +448,11 @@ export async function fetchAnswerKeyViaGviz(
   }
 
   try {
+    const safeSqlCode = cleanCode.replace(/'/g, "''");
     const table = await querySheetGviz(
       cleanId,
       'QUESTIONS',
-      `SELECT A, B, G, H WHERE UPPER(A) = '${cleanCode}'`,
+      `SELECT A, B, G, H WHERE UPPER(A) = '${safeSqlCode}'`,
       6000
     );
 

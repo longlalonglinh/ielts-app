@@ -113,9 +113,10 @@ export const DatabaseDiagnosticsModal: React.FC<DatabaseDiagnosticsModalProps> =
       setSpreadsheetInput(localId);
     }
     fetchServerConfig().then((cfg: any) => {
-      if (cfg?.spreadsheet_id) {
-        setSpreadsheetInput(cfg.spreadsheet_id);
-        setStoredSpreadsheetId(cfg.spreadsheet_id);
+      const remoteSheetId = (cfg?.spreadsheet_id || cfg?.effective_spreadsheet_id || '').trim();
+      if (remoteSheetId) {
+        setSpreadsheetInput(remoteSheetId);
+        setStoredSpreadsheetId(remoteSheetId);
       }
       if (cfg?.is_service_account_configured) {
         setIsServiceAccountConfigured(true);
@@ -162,7 +163,8 @@ export const DatabaseDiagnosticsModal: React.FC<DatabaseDiagnosticsModalProps> =
     try {
       const res = await triggerServerSheetSync(
         examCodeInput.trim() || undefined,
-        extractedId || undefined
+        extractedId || undefined,
+        apiUrl
       );
       setSyncCacheResult(res);
     } catch (err: any) {

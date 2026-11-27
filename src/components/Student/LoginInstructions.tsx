@@ -493,6 +493,19 @@ export const LoginInstructions: React.FC<LoginInstructionsProps> = ({
                 </div>
               )}
             </form>
+
+            {onSwitchToAdmin && (
+              <div className="pt-3 border-t border-purple-100/80 flex items-center justify-between text-[11px] text-[#7C68A5]">
+                <span>Teacher / Proctor?</span>
+                <button
+                  type="button"
+                  onClick={() => onSwitchToAdmin()}
+                  className="font-bold text-[#6B51A5] hover:text-[#3C2A63] underline underline-offset-2 transition cursor-pointer"
+                >
+                  Admin Portal Login
+                </button>
+              </div>
+            )}
         </div>
 
       </div>

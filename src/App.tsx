@@ -52,6 +52,8 @@ import {
 
 import {
   DEFAULT_API_URL,
+  resolveEffectiveGasUrl,
+  fetchAdminAuthMode,
   fetchExam,
   prefetchExam,
   submitExamPayload,
@@ -66,7 +68,7 @@ import { useAdminSession } from './hooks/useAdminSession';
 import { useExamMetrics } from './hooks/useExamMetrics';
 import { normalizeExamPayload } from './services/examProviders';
 import { applyCandidateExamShuffle } from './utils/examShuffle';
-import { setStoredSpreadsheetId } from './services/gvizService';
+import { extractSpreadsheetId, getStoredSpreadsheetId, setStoredSpreadsheetId } from './services/gvizService';
 import { gradeExamAnswers } from './services/answerScoring';
 import { getCurrentAnswersFromIndexedDB, getWritingDraftFromIndexedDB, saveWritingDraftToIndexedDB, saveCurrentAnswersToIndexedDB, clearCurrentAnswersFromIndexedDB, createCandidateDraftBackup } from './services/indexedDb';
 import { DEFAULT_EXAMS } from './data/defaultExams';
@@ -149,30 +151,69 @@ export default function App() {
     };
   }, []);
   
-  // GAS Web App URL & Central Server Connection State
+  // GAS Web App URL & Central Server Connection State (auto-migrates deprecated legacy GAS URLs)
   const [gasUrl, setGasUrl] = useState<string>(() => {
-    return safeLocalStorage.getItem('ielts_gas_url') || DEFAULT_GAS_URL;
+    const stored = safeLocalStorage.getItem('ielts_gas_url') || '';
+    const resolved = resolveEffectiveGasUrl(stored);
+    if (stored && stored !== resolved) {
+      safeLocalStorage.setItem('ielts_gas_url', resolved);
+    }
+    return resolved;
   });
   const [isServerConnected, setIsServerConnected] = useState<boolean | null>(null);
   const [gasConfigSyncState, setGasConfigSyncState] = useState<'idle' | 'saving' | 'synced' | 'error'>('idle');
+  const [copiedSyncLink, setCopiedSyncLink] = useState(false);
+  const [adminAuthMode, setAdminAuthMode] = useState<{ mode: 'server' | 'static'; customTokenRequired: boolean } | null>(null);
 
-  // Automatically detect Central Server & sync GAS URL / Spreadsheet ID / Proctoring Policy on mount
+  // Automatically detect Central Server, apply safe ?gas=&sheet= sync links, & sync config on mount
   useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const paramGas = (params.get('gas') || '').trim();
+      const paramSheet = (params.get('sheet') || '').trim();
+      let didConsumeSyncParams = false;
+
+      if (paramGas && /^https:\/\/script\.google\.com\/macros\/s\/[a-zA-Z0-9_-]+\/exec$/.test(paramGas)) {
+        setGasUrl(paramGas);
+        safeLocalStorage.setItem('ielts_gas_url', paramGas);
+        didConsumeSyncParams = true;
+      }
+      if (paramSheet) {
+        const cleanSheet = extractSpreadsheetId(paramSheet);
+        if (cleanSheet) {
+          setStoredSpreadsheetId(cleanSheet);
+          didConsumeSyncParams = true;
+        }
+      }
+      if (didConsumeSyncParams && typeof window.history?.replaceState === 'function') {
+        params.delete('gas');
+        params.delete('sheet');
+        const nextSearch = params.toString();
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    } catch {
+      // Ignore URL parameter parsing issues in restricted environments
+    }
+
     checkServerHealth().then(ok => setIsServerConnected(ok)).catch(() => setIsServerConnected(false));
+    fetchAdminAuthMode().then(info => setAdminAuthMode(info)).catch(() => {});
     fetchServerConfig().then(cfg => {
       if (!cfg) return;
       if (cfg.gas_url && cfg.gas_url.trim() && !cfg.gas_url.includes('mock_ielts_exam_system_gas_url')) {
-        const remoteUrl = cfg.gas_url.trim();
+        const remoteUrl = resolveEffectiveGasUrl(cfg.gas_url);
         setGasUrl(prev => {
-          if (!prev || prev === DEFAULT_GAS_URL || prev.includes('mock_ielts_exam_system_gas_url')) {
+          const cleanPrev = resolveEffectiveGasUrl(prev);
+          if (!prev || cleanPrev === DEFAULT_GAS_URL || prev.includes('mock_ielts_exam_system_gas_url')) {
             safeLocalStorage.setItem('ielts_gas_url', remoteUrl);
             return remoteUrl;
           }
           return prev;
         });
       }
-      if (cfg.spreadsheet_id && cfg.spreadsheet_id.trim()) {
-        setStoredSpreadsheetId(cfg.spreadsheet_id.trim());
+      const remoteSheetId = (cfg.spreadsheet_id || cfg.effective_spreadsheet_id || '').trim();
+      if (remoteSheetId) {
+        setStoredSpreadsheetId(remoteSheetId);
       }
       if (typeof cfg.auto_submit_on_violation === 'boolean' || typeof cfg.max_violations_limit === 'number') {
         setProctoringPolicy({
@@ -493,12 +534,31 @@ export default function App() {
 
   // Save GAS URL to LocalStorage & Central Server Database
   const handleSaveGasUrl = async (url: string) => {
-    setGasUrl(url);
-    safeLocalStorage.setItem('ielts_gas_url', url);
+    const cleanUrl = resolveEffectiveGasUrl(url);
+    setGasUrl(cleanUrl);
+    safeLocalStorage.setItem('ielts_gas_url', cleanUrl);
     setGasConfigSyncState('saving');
-    const ok = await saveServerConfig(url).catch(() => false);
+    const ok = await saveServerConfig({
+      gas_url: cleanUrl,
+      spreadsheet_id: getStoredSpreadsheetId() || undefined
+    }).catch(() => false);
     setGasConfigSyncState(ok ? 'synced' : 'error');
     setTimeout(() => setGasConfigSyncState('idle'), 3000);
+  };
+
+  const handleCopyCrossDeviceSyncLink = () => {
+    try {
+      const cleanGas = resolveEffectiveGasUrl(gasUrl);
+      const sheetId = getStoredSpreadsheetId();
+      const params = new URLSearchParams();
+      if (cleanGas) params.set('gas', cleanGas);
+      if (sheetId) params.set('sheet', sheetId);
+      const shareUrl = `${window.location.origin}${window.location.pathname}?${params.toString()}`;
+      navigator.clipboard.writeText(shareUrl).then(() => {
+        setCopiedSyncLink(true);
+        setTimeout(() => setCopiedSyncLink(false), 2500);
+      });
+    } catch {}
   };
 
   // Determine TEST vs PRACTICE Mode:
@@ -1593,7 +1653,15 @@ export default function App() {
               </div>
               <h2 className="text-xl font-black text-[#3C2A63]">Admin &amp; Teacher Access</h2>
               <p className="text-xs text-[#7C68A5] leading-relaxed">
-                Enter your Admin access password (configured via server <code className="font-mono bg-purple-50 px-1.5 py-0.5 rounded text-[#503A7A]">ADMIN_TOKEN</code>) to unlock submissions, answer keys, and exam management tools.
+                {adminAuthMode?.mode === 'server' && adminAuthMode.customTokenRequired ? (
+                  <>
+                    Server mode with custom passcode enabled. Enter your configured <code className="font-mono bg-purple-50 px-1.5 py-0.5 rounded text-[#503A7A]">ADMIN_TOKEN</code> to unlock submissions, answer keys, and exam management tools.
+                  </>
+                ) : (
+                  <>
+                    Enter your Admin access password (<code className="font-mono bg-purple-50 px-1.5 py-0.5 rounded text-[#503A7A]">ADMIN123</code> in static/default mode, or server <code className="font-mono bg-purple-50 px-1.5 py-0.5 rounded text-[#503A7A]">ADMIN_TOKEN</code>) to unlock submissions, answer keys, and exam management tools.
+                  </>
+                )}
               </p>
             </div>
 
@@ -1737,10 +1805,27 @@ export default function App() {
                 <input
                   type="text"
                   value={gasUrl}
-                  onChange={(e) => handleSaveGasUrl(e.target.value)}
+                  onChange={(e) => setGasUrl(e.target.value)}
+                  onBlur={() => handleSaveGasUrl(gasUrl)}
                   placeholder="https://script.google.com/macros/s/.../exec"
                   className="px-4 py-2.5 bg-[#E2DDEC] border border-purple-200/80 rounded-2xl text-xs text-[#3C2A63] font-medium flex-1 min-w-[200px] md:w-80 focus:outline-none focus:ring-2 focus:ring-[#6B51A5]"
                 />
+                <button
+                  type="button"
+                  onClick={() => handleSaveGasUrl(gasUrl)}
+                  className="px-3 py-2 bg-[#6B51A5] hover:bg-[#583F8F] text-white rounded-xl text-xs font-bold transition shrink-0 cursor-pointer"
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyCrossDeviceSyncLink}
+                  title="Copy link with current Google Sheet & GAS config to open on another computer"
+                  className="px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-xs font-bold transition flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  {copiedSyncLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedSyncLink ? 'Copied Link' : 'Sync Link'}</span>
+                </button>
                 <span className={`text-xs px-3 py-1.5 font-extrabold border rounded-xl shrink-0 ${
                   gasConfigSyncState === 'saving'
                     ? 'bg-purple-100 text-purple-800 border-purple-200'
@@ -1753,7 +1838,7 @@ export default function App() {
                     : gasConfigSyncState === 'synced'
                     ? 'Synced to Server'
                     : gasConfigSyncState === 'error'
-                    ? 'Local Only'
+                    ? 'Saved Locally'
                     : 'Active'}
                 </span>
                 <button
